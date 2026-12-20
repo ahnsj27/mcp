@@ -218,6 +218,44 @@ async def sl1680_npu_status(device_id: str) -> dict:
 
 
 @mcp.tool()
+async def sl1680_npu_benchmark(
+    device_id: str,
+    model_path: str,
+    repeat: int = 10,
+    random_input: bool = True,
+) -> dict:
+    """Run a safe SyNAP NPU benchmark via synap_cli on a .synap model located under /usr/share/synap/models, /opt/synap/models, or AGENT_ROOT."""
+    return await send_to_device(
+        device_id,
+        "sl1680_npu_benchmark",
+        {
+            "model_path": model_path,
+            "repeat": repeat,
+            "random_input": random_input,
+        },
+    )
+
+
+@mcp.tool()
+async def sl1680_npu_infer(
+    device_id: str,
+    model_path: str,
+    input_path: str,
+    task: str = "classify",
+) -> dict:
+    """Run SyNAP NPU inference on an input file inside AGENT_ROOT (e.g. captures/frame.jpg). task='classify' (synap_cli_ic), 'detect' (synap_cli_od), or 'raw' (synap_cli)."""
+    return await send_to_device(
+        device_id,
+        "sl1680_npu_infer",
+        {
+            "model_path": model_path,
+            "input_path": input_path,
+            "task": task,
+        },
+    )
+
+
+@mcp.tool()
 async def sl1680_camera_list(device_id: str) -> dict:
     """List V4L2 video capture devices (/dev/video*), media nodes, and available capture tools (v4l2-ctl, ffmpeg, gst-launch-1.0) on SL1680 (read-only)."""
     return await send_to_device(device_id, "sl1680_camera_list", {})

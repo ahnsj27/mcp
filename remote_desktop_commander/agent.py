@@ -283,6 +283,91 @@ def collect_sl1680_npu_status() -> dict:
     }
 
 
+def safe_synap_model_path(value: str) -> Path:
+    raw = str(value).strip()
+    if not raw:
+        raise ValueError("model_path is required")
+    p = (WORKSPACE / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
+    allowed_roots = (
+        Path("/usr/share/synap/models").resolve(),
+        Path("/opt/synap/models").resolve(),
+        WORKSPACE,
+    )
+    allowed = False
+    for root in allowed_roots:
+        try:
+            p.relative_to(root)
+            allowed = True
+            break
+        except ValueError:
+            continue
+    if not allowed:
+        raise PermissionError(
+            "Model path must be inside /usr/share/synap/models, /opt/synap/models, or AGENT_ROOT"
+        )
+    if p.suffix.lower() != ".synap":
+        raise ValueError("Model file must have a .synap extension")
+    if not p.is_file():
+        raise FileNotFoundError(f"Model file not found: {p}")
+    return p
+
+
+def run_sl1680_npu_benchmark(a: dict) -> dict:
+    if not shutil.which("synap_cli"):
+        raise RuntimeError("synap_cli is not installed on this target")
+    model = safe_synap_model_path(a["model_path"])
+    repeat = max(1, min(int(a.get("repeat", 10)), 200))
+    random_input = bool(a.get("random_input", True))
+
+    cmd = ["synap_cli", "-m", str(model), "-r", str(repeat)]
+    if random_input:
+        cmd.append("--random")
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0 and random_input and "unrecognized" in (proc.stderr + proc.stdout).lower():
+        cmd = ["synap_cli", "-m", str(model), "-r", str(repeat)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+    return {
+        "command": " ".join(cmd),
+        "model": str(model),
+        "repeat": repeat,
+        "return_code": proc.returncode,
+        "stdout": proc.stdout[-15000:],
+        "stderr": proc.stderr[-4000:],
+    }
+
+
+def run_sl1680_npu_infer(a: dict) -> dict:
+    task = str(a.get("task", "classify")).strip().lower()
+    binary_map = {
+        "classify": "synap_cli_ic",
+        "detect": "synap_cli_od",
+        "raw": "synap_cli",
+    }
+    if task not in binary_map:
+        raise ValueError("task must be 'classify', 'detect', or 'raw'")
+    binary = binary_map[task]
+    if not shutil.which(binary):
+        raise RuntimeError(f"{binary} is not installed on this target")
+
+    model = safe_synap_model_path(a["model_path"])
+    inp = safe_path(a["input_path"])
+    if not inp.is_file():
+        raise FileNotFoundError(f"Input file not found in workspace: {inp}")
+
+    cmd = [binary, "-m", str(model), str(inp)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    return {
+        "task": task,
+        "binary": binary,
+        "model": str(model),
+        "input": str(inp.relative_to(WORKSPACE)),
+        "return_code": proc.returncode,
+        "stdout": proc.stdout[-15000:],
+        "stderr": proc.stderr[-4000:],
+    }
+
+
 def collect_sl1680_camera_list() -> dict:
     video_devices = []
     v4l_root = Path("/sys/class/video4linux")
@@ -516,6 +601,10 @@ def execute(op: str, a: dict):
         return collect_board_services(a)
     if op == "sl1680_npu_status":
         return collect_sl1680_npu_status()
+    if op == "sl1680_npu_benchmark":
+        return run_sl1680_npu_benchmark(a)
+    if op == "sl1680_npu_infer":
+        return run_sl1680_npu_infer(a)
     if op == "sl1680_camera_list":
         return collect_sl1680_camera_list()
     if op == "sl1680_camera_capture":
