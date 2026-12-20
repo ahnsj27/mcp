@@ -4,6 +4,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -17,6 +18,7 @@ WORKSPACE = Path(
     os.environ.get("AGENT_ROOT", str(Path.home() / "remote-workspace"))
 ).expanduser().resolve()
 ALLOW_SHELL = os.environ.get("AGENT_ENABLE_SHELL", "false").lower() == "true"
+ALLOW_GPIO_WRITE = os.environ.get("AGENT_ENABLE_GPIO_WRITE", "false").lower() == "true"
 MAX_BYTES = 1_000_000
 WORKSPACE.mkdir(parents=True, exist_ok=True)
 
@@ -24,6 +26,8 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
 PRIORITY_RE = re.compile(
     r"^([0-7]|emerg|alert|crit|err|warning|notice|info|debug)$"
 )
+VIDEO_DEV_RE = re.compile(r"^/dev/video[0-9]{1,3}$")
+GPIO_CHIP_RE = re.compile(r"^(gpiochip)?[0-9]{1,3}$")
 
 
 def safe_path(value: str) -> Path:
@@ -39,8 +43,22 @@ def safe_path(value: str) -> Path:
     return p
 
 
+def node_access_info(path: Path) -> dict:
+    info = {
+        "path": str(path),
+        "readable": os.access(path, os.R_OK),
+        "writable": os.access(path, os.W_OK),
+    }
+    try:
+        st = path.stat()
+        info["mode"] = stat.filemode(st.st_mode)
+    except OSError:
+        pass
+    return info
+
+
 def read_meminfo() -> dict:
-    mem: dict[str, int] = {}
+    mem: dict[str, int | float] = {}
     meminfo_path = Path("/proc/meminfo")
     if not meminfo_path.exists():
         return mem
@@ -48,7 +66,15 @@ def read_meminfo() -> dict:
         parts = line.split()
         if len(parts) >= 2 and parts[0].endswith(":"):
             key = parts[0][:-1]
-            if key in {"MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "SwapTotal", "SwapFree"}:
+            if key in {
+                "MemTotal",
+                "MemFree",
+                "MemAvailable",
+                "Buffers",
+                "Cached",
+                "SwapTotal",
+                "SwapFree",
+            }:
                 try:
                     mem[f"{key}_mb"] = round(int(parts[1]) / 1024, 1)
                 except ValueError:
@@ -220,6 +246,256 @@ def collect_board_services(a: dict) -> dict:
     }
 
 
+def collect_sl1680_npu_status() -> dict:
+    dev_nodes = [node_access_info(p) for p in sorted(Path("/dev").glob("synap*"))]
+    cli_tools = {
+        name: shutil.which(name)
+        for name in ("synap_cli", "synap_cli_ic", "synap_cli_od", "synap_cli_ip")
+    }
+    models = []
+    for base in (Path("/usr/share/synap/models"), Path("/opt/synap/models"), WORKSPACE):
+        if base.exists():
+            for m in sorted(base.rglob("*.synap")):
+                models.append(str(m))
+                if len(models) >= 50:
+                    break
+    devfreq = []
+    devfreq_root = Path("/sys/class/devfreq")
+    if devfreq_root.exists():
+        for entry in sorted(devfreq_root.iterdir()):
+            cur = entry / "cur_freq"
+            if cur.exists():
+                try:
+                    devfreq.append(
+                        {
+                            "device": entry.name,
+                            "cur_freq_hz": int(cur.read_text(encoding="utf-8").strip()),
+                        }
+                    )
+                except Exception:
+                    pass
+    return {
+        "synap_devices": dev_nodes,
+        "cli_tools": cli_tools,
+        "synap_models": models,
+        "devfreq": devfreq,
+        "thermals": read_thermals(),
+    }
+
+
+def collect_sl1680_camera_list() -> dict:
+    video_devices = []
+    v4l_root = Path("/sys/class/video4linux")
+    if v4l_root.exists():
+        for entry in sorted(v4l_root.glob("video*")):
+            name_file = entry / "name"
+            dev_path = Path("/dev") / entry.name
+            item = node_access_info(dev_path) if dev_path.exists() else {"path": str(dev_path)}
+            item["name"] = (
+                name_file.read_text(encoding="utf-8", errors="replace").strip()
+                if name_file.exists()
+                else ""
+            )
+            video_devices.append(item)
+
+    media_nodes = [node_access_info(p) for p in sorted(Path("/dev").glob("media*"))]
+    tools = {
+        name: shutil.which(name)
+        for name in ("v4l2-ctl", "media-ctl", "ffmpeg", "gst-launch-1.0")
+    }
+    v4l2_summary = ""
+    if tools["v4l2-ctl"]:
+        proc = subprocess.run(
+            ["v4l2-ctl", "--list-devices"], capture_output=True, text=True, timeout=10
+        )
+        v4l2_summary = (proc.stdout or proc.stderr)[-8000:]
+    return {
+        "video_devices": video_devices,
+        "media_devices": media_nodes,
+        "tools": tools,
+        "v4l2_list_devices": v4l2_summary,
+    }
+
+
+def run_sl1680_camera_capture(a: dict) -> dict:
+    device = str(a.get("device", "/dev/video0")).strip()
+    if not VIDEO_DEV_RE.match(device):
+        raise ValueError("Invalid video device path; expected /dev/video<N>")
+    if not Path(device).exists():
+        raise FileNotFoundError(f"Video device not found: {device}")
+
+    width = max(64, min(int(a.get("width", 640)), 3840))
+    height = max(64, min(int(a.get("height", 480)), 2160))
+    out_path = safe_path(a.get("output_path", "captures/frame.jpg"))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if shutil.which("ffmpeg"):
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "video4linux2",
+            "-video_size",
+            f"{width}x{height}",
+            "-i",
+            device,
+            "-frames:v",
+            "1",
+            str(out_path),
+        ]
+        backend = "ffmpeg"
+    elif shutil.which("gst-launch-1.0"):
+        cmd = [
+            "gst-launch-1.0",
+            "-q",
+            "v4l2src",
+            f"device={device}",
+            "num-buffers=1",
+            "!",
+            f"video/x-raw,width={width},height={height}",
+            "!",
+            "jpegenc",
+            "!",
+            "filesink",
+            f"location={out_path}",
+        ]
+        backend = "gst-launch-1.0"
+    elif shutil.which("v4l2-ctl"):
+        cmd = [
+            "v4l2-ctl",
+            f"--device={device}",
+            f"--set-fmt-video=width={width},height={height},pixelformat=MJPG",
+            "--stream-mmap",
+            "--stream-count=1",
+            f"--stream-to={out_path}",
+        ]
+        backend = "v4l2-ctl"
+    else:
+        raise RuntimeError("No capture tool found (need ffmpeg, gst-launch-1.0, or v4l2-ctl)")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"Capture failed via {backend} (rc={proc.returncode}): {proc.stderr[-1000:]}"
+        )
+    return {
+        "backend": backend,
+        "device": device,
+        "resolution": f"{width}x{height}",
+        "saved_path": str(out_path.relative_to(WORKSPACE)),
+        "size_bytes": out_path.stat().st_size,
+    }
+
+
+def normalize_gpio_chip(chip: str) -> str:
+    chip = str(chip).strip()
+    if not GPIO_CHIP_RE.match(chip):
+        raise ValueError("Invalid GPIO chip; expected e.g. 'gpiochip0' or '0'")
+    return chip if chip.startswith("gpiochip") else f"gpiochip{chip}"
+
+
+def is_libgpiod_v2(binary: str) -> bool:
+    try:
+        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=5)
+        out = (proc.stdout + proc.stderr).lower()
+        return "v2." in out or " 2." in out
+    except Exception:
+        return False
+
+
+def collect_sl1680_gpio_info(a: dict) -> dict:
+    chips = [node_access_info(p) for p in sorted(Path("/dev").glob("gpiochip*"))]
+    tools = {
+        name: shutil.which(name)
+        for name in ("gpiodetect", "gpioinfo", "gpioget", "gpioset")
+    }
+    detect_out = ""
+    if tools["gpiodetect"]:
+        proc = subprocess.run(["gpiodetect"], capture_output=True, text=True, timeout=10)
+        detect_out = (proc.stdout or proc.stderr)[-8000:]
+
+    chip_arg = str(a.get("chip", "")).strip()
+    chip_info = ""
+    if chip_arg:
+        chip_name = normalize_gpio_chip(chip_arg)
+        if not tools["gpioinfo"]:
+            raise RuntimeError("gpioinfo is not installed on this target")
+        cmd = (
+            ["gpioinfo", "-c", chip_name]
+            if is_libgpiod_v2("gpioinfo")
+            else ["gpioinfo", chip_name]
+        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        chip_info = (proc.stdout or proc.stderr)[-15000:]
+
+    return {
+        "gpio_write_enabled": ALLOW_GPIO_WRITE,
+        "chips": chips,
+        "tools": tools,
+        "gpiodetect": detect_out,
+        "gpioinfo": chip_info or None,
+    }
+
+
+def run_sl1680_gpio_read(a: dict) -> dict:
+    if not shutil.which("gpioget"):
+        raise RuntimeError("gpioget (libgpiod) is not installed on this target")
+    chip_name = normalize_gpio_chip(a["chip"])
+    line = int(a["line"])
+    if not (0 <= line <= 512):
+        raise ValueError("GPIO line must be between 0 and 512")
+
+    v2 = is_libgpiod_v2("gpioget")
+    cmd = (
+        ["gpioget", "--numeric", "-c", chip_name, str(line)]
+        if v2
+        else ["gpioget", chip_name, str(line)]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gpioget failed: {proc.stderr.strip()}")
+    raw = proc.stdout.strip()
+    return {
+        "chip": chip_name,
+        "line": line,
+        "value": int(raw) if raw in {"0", "1"} else raw,
+        "libgpiod_v2": v2,
+    }
+
+
+def run_sl1680_gpio_write(a: dict) -> dict:
+    if not ALLOW_GPIO_WRITE:
+        raise PermissionError(
+            "GPIO write is disabled. Set AGENT_ENABLE_GPIO_WRITE=true in agent.env to enable."
+        )
+    if not shutil.which("gpioset"):
+        raise RuntimeError("gpioset (libgpiod) is not installed on this target")
+    chip_name = normalize_gpio_chip(a["chip"])
+    line = int(a["line"])
+    value = int(a["value"])
+    if not (0 <= line <= 512):
+        raise ValueError("GPIO line must be between 0 and 512")
+    if value not in (0, 1):
+        raise ValueError("GPIO value must be 0 or 1")
+
+    v2 = is_libgpiod_v2("gpioset")
+    cmd = (
+        ["gpioset", "-t0", "-c", chip_name, f"{line}={value}"]
+        if v2
+        else ["gpioset", chip_name, f"{line}={value}"]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gpioset failed: {proc.stderr.strip()}")
+    return {
+        "chip": chip_name,
+        "line": line,
+        "value": value,
+        "libgpiod_v2": v2,
+        "ok": True,
+    }
+
+
 def execute(op: str, a: dict):
     if op == "system_info":
         return {
@@ -230,6 +506,7 @@ def execute(op: str, a: dict):
             "python": platform.python_version(),
             "workspace": str(WORKSPACE),
             "shell_enabled": ALLOW_SHELL,
+            "gpio_write_enabled": ALLOW_GPIO_WRITE,
         }
     if op == "board_metrics":
         return collect_board_metrics()
@@ -237,6 +514,18 @@ def execute(op: str, a: dict):
         return collect_board_logs(a)
     if op == "board_services":
         return collect_board_services(a)
+    if op == "sl1680_npu_status":
+        return collect_sl1680_npu_status()
+    if op == "sl1680_camera_list":
+        return collect_sl1680_camera_list()
+    if op == "sl1680_camera_capture":
+        return run_sl1680_camera_capture(a)
+    if op == "sl1680_gpio_info":
+        return collect_sl1680_gpio_info(a)
+    if op == "sl1680_gpio_read":
+        return run_sl1680_gpio_read(a)
+    if op == "sl1680_gpio_write":
+        return run_sl1680_gpio_write(a)
     if op == "list_directory":
         p = safe_path(a.get("path", "."))
         if not p.is_dir():

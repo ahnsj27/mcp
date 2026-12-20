@@ -212,6 +212,65 @@ async def device_services(
 
 
 @mcp.tool()
+async def sl1680_npu_status(device_id: str) -> dict:
+    """Inspect SL1680 SyNAP NPU device nodes, installed CLI tools, model files, devfreq frequencies, and thermal zones (read-only)."""
+    return await send_to_device(device_id, "sl1680_npu_status", {})
+
+
+@mcp.tool()
+async def sl1680_camera_list(device_id: str) -> dict:
+    """List V4L2 video capture devices (/dev/video*), media nodes, and available capture tools (v4l2-ctl, ffmpeg, gst-launch-1.0) on SL1680 (read-only)."""
+    return await send_to_device(device_id, "sl1680_camera_list", {})
+
+
+@mcp.tool()
+async def sl1680_camera_capture(
+    device_id: str,
+    device: str = "/dev/video0",
+    width: int = 640,
+    height: int = 480,
+    output_path: str = "captures/frame.jpg",
+) -> dict:
+    """Capture a single JPEG frame from a V4L2 camera device into the agent workspace (output_path is confined to AGENT_ROOT)."""
+    return await send_to_device(
+        device_id,
+        "sl1680_camera_capture",
+        {
+            "device": device,
+            "width": width,
+            "height": height,
+            "output_path": output_path,
+        },
+    )
+
+
+@mcp.tool()
+async def sl1680_gpio_info(device_id: str, chip: str = "") -> dict:
+    """List GPIO chips (/dev/gpiochip*, gpiodetect) and optionally inspect line mappings for a specific chip (e.g. 'gpiochip0') (read-only)."""
+    return await send_to_device(device_id, "sl1680_gpio_info", {"chip": chip})
+
+
+@mcp.tool()
+async def sl1680_gpio_read(device_id: str, chip: str, line: int) -> dict:
+    """Read the logic level (0 or 1) of a GPIO line on SL1680 via libgpiod gpioget (read-only)."""
+    return await send_to_device(
+        device_id, "sl1680_gpio_read", {"chip": chip, "line": line}
+    )
+
+
+@mcp.tool()
+async def sl1680_gpio_write(
+    device_id: str, chip: str, line: int, value: int
+) -> dict:
+    """Set a GPIO line to 0 or 1 on SL1680 via libgpiod gpioset. Disabled by default; requires AGENT_ENABLE_GPIO_WRITE=true on the target agent."""
+    return await send_to_device(
+        device_id,
+        "sl1680_gpio_write",
+        {"chip": chip, "line": line, "value": value},
+    )
+
+
+@mcp.tool()
 async def list_directory(device_id: str, path: str = ".") -> list[dict]:
     """List files and folders inside the agent's configured workspace."""
     return await send_to_device(device_id, "list_directory", {"path": path})
