@@ -1,6 +1,6 @@
-# SL1680 Remote Desktop Commander (MCP Hub & Agent) 구축 정리
+# SL1680 LAN Desktop Commander (MCP Hub & Agent) 구축 정리
 
-Ubuntu PC(`billylinux`)에 **Remote Desktop Commander Hub**를 구축하고, Synaptics Astra **SL1680** 보드에 경량 **Device Agent**를 배포한 뒤, Linux용 **Claude Desktop**에서 MCP(Model Context Protocol)로 연동·검증한 과정을 정리한 문서입니다.
+Ubuntu PC(`billylinux`)에 **LAN Desktop Commander Hub**를 구축하고, Synaptics Astra **SL1680** 보드에 경량 **Device Agent**를 배포한 뒤, Linux용 **Claude Desktop**에서 MCP(Model Context Protocol)로 연동·검증한 과정을 정리한 문서입니다.
 
 > **보안 안내**: 이 문서에서는 실제 환경 변수 파일(`/etc/remote-desktop-commander/hub.env`, `agent.env`)에 저장된 토큰을 `<HUB_TOKEN>`, `<AGENT_TOKEN>`으로 마스킹했습니다. 실제 시크릿은 Git 저장소에 커밋하지 마세요.
 
@@ -33,7 +33,7 @@ Ubuntu PC(`billylinux`)에 **Remote Desktop Commander Hub**를 구축하고, Syn
 
 1. **FastAPI `lifespan` 연동 (`hub.py`)**: 마운트된 `/mcp` 하위 앱에서 `mcp.session_manager.run()`이 정상 시작되도록 부모 FastAPI 앱의 `lifespan`으로 감쌌습니다.
 
-2. **Streamable HTTP 경로 단일화 (`hub.py`)**: `FastMCP("Remote Desktop Commander", streamable_http_path="/")`로 설정해 `/mcp/` 단일 경로로 응답(`HTTP 200 OK`)하도록 수정하고, `307 Temporary Redirect`로 인한 인증 헤더 유실을 방지했습니다.
+2. **Streamable HTTP 경로 단일화 (`hub.py`)**: `FastMCP("LAN Desktop Commander", streamable_http_path="/")`로 설정해 `/mcp/` 단일 경로로 응답(`HTTP 200 OK`)하도록 수정하고, `307 Temporary Redirect`로 인한 인증 헤더 유실을 방지했습니다.
 
 3. **재연결 레이스 컨디션 방지 (`hub.py`)**: 에이전트가 동일 `device_id`로 빠르게 재접속할 때 이전 소켓의 정리 코드가 새 연결을 오프라인으로 덮어쓰지 않도록 큐 객체 동일성을 검증합니다.
 
@@ -79,7 +79,7 @@ python3 -m venv .venv
 # COMMAND_TIMEOUT=45
 
 # FastMCP 내부 경로 "/" 지정
-sudo sed -i 's/FastMCP("Remote Desktop Commander")/FastMCP("Remote Desktop Commander", streamable_http_path="\/")/' /opt/remote-desktop-commander/hub.py
+sudo sed -i 's/FastMCP("LAN Desktop Commander")/FastMCP("LAN Desktop Commander", streamable_http_path="\/")/' /opt/remote-desktop-commander/hub.py
 
 # systemd 등록 및 시작
 sudo cp /opt/remote-desktop-commander/deploy/rdc-hub.service /etc/systemd/system/rdc-hub.service
@@ -103,7 +103,7 @@ curl -i -X POST http://127.0.0.1:8765/mcp/ \
 
 * 기동 로그 확인: `StreamableHTTP session manager started`, `Uvicorn running on http://0.0.0.0:8765`
 
-* 응답 확인: `HTTP/1.1 200 OK`, `mcp-session-id` 발급 및 `Remote Desktop Commander` JSON-RPC 초기화 성공
+* 응답 확인: `HTTP/1.1 200 OK`, `mcp-session-id` 발급 및 `LAN Desktop Commander` JSON-RPC 초기화 성공
 
 ## 4. Claude Desktop (Linux) MCP 연동
 
@@ -112,7 +112,7 @@ Ubuntu(`billylinux`)에 설치된 Claude Desktop 설정 파일(`~/.config/Claude
 ```
 {
   "mcpServers": {
-    "remote-desktop-commander": {
+    "lan-desktop-commander": {
       "command": "/usr/local/bin/npx",
       "args": [
         "-y",
@@ -128,7 +128,7 @@ Ubuntu(`billylinux`)에 설치된 Claude Desktop 설정 파일(`~/.config/Claude
 
 ```
 
-* 로그 검증 (`mcp-server-remote-desktop-commander.log`):
+* 로그 검증 (`mcp-server-lan-desktop-commander.log`):
 
   * `Connected to remote server using StreamableHTTPClientTransport`
 

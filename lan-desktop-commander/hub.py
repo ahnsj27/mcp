@@ -27,7 +27,7 @@ if len(HUB_TOKEN) < 24 or len(AGENT_TOKEN) < 24:
         "Set HUB_TOKEN and AGENT_TOKEN to separate secrets of at least 24 characters."
     )
 
-mcp = FastMCP("Remote Desktop Commander", streamable_http_path="/")
+mcp = FastMCP("LAN Desktop Commander", streamable_http_path="/")
 mcp_http_app = mcp.streamable_http_app()
 
 devices: dict[str, dict[str, Any]] = {}
@@ -41,7 +41,7 @@ async def lifespan(_: FastAPI):
         yield
 
 
-app = FastAPI(title="Remote Desktop Commander Hub", lifespan=lifespan)
+app = FastAPI(title="LAN Desktop Commander Hub", lifespan=lifespan)
 
 
 def valid_token(value: str | None, expected: str) -> bool:

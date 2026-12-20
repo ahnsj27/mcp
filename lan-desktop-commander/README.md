@@ -1,4 +1,4 @@
-# Remote Desktop Commander — Ubuntu Hub + SL1680 Target
+# LAN Desktop Commander — Ubuntu Hub + SL1680 Target
 
 Multi-device remote control and board diagnostics starter with:
 - **Remote Hub** (`hub.py`): FastAPI + WebSocket + MCP v1 (`mcp>=1.9,<2`) Streamable HTTP at `/mcp`
