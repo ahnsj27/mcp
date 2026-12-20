@@ -1,0 +1,18 @@
+[Unit]
+Description=Remote Desktop Commander Hub (MCP + WebSocket)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/remote-desktop-commander
+EnvironmentFile=/etc/remote-desktop-commander/hub.env
+ExecStart=/opt/remote-desktop-commander/.venv/bin/python /opt/remote-desktop-commander/hub.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

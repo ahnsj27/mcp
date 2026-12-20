@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+hub.env
+agent.env
+workspace/

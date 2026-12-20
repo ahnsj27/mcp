@@ -1,0 +1,48 @@
+{
+  "_comment": "Replace <HUB_IP_OR_HOST> and <HUB_TOKEN>. Copy the relevant block into your MCP client's config file.",
+  "vscode_mcp_json": {
+    "servers": {
+      "remote-desktop-commander": {
+        "type": "http",
+        "url": "http://<HUB_IP_OR_HOST>:8765/mcp",
+        "headers": {
+          "Authorization": "Bearer <HUB_TOKEN>"
+        }
+      }
+    }
+  },
+  "cursor_mcp_json": {
+    "mcpServers": {
+      "remote-desktop-commander": {
+        "url": "http://<HUB_IP_OR_HOST>:8765/mcp",
+        "headers": {
+          "Authorization": "Bearer <HUB_TOKEN>"
+        }
+      }
+    }
+  },
+  "gemini_cli_settings_json": {
+    "mcpServers": {
+      "remote-desktop-commander": {
+        "httpUrl": "http://<HUB_IP_OR_HOST>:8765/mcp",
+        "headers": {
+          "Authorization": "Bearer <HUB_TOKEN>"
+        }
+      }
+    }
+  },
+  "claude_desktop_via_mcp_remote": {
+    "mcpServers": {
+      "remote-desktop-commander": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "mcp-remote",
+          "http://<HUB_IP_OR_HOST>:8765/mcp",
+          "--header",
+          "Authorization:Bearer <HUB_TOKEN>"
+        ]
+      }
+    }
+  }
+}

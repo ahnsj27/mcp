@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote Desktop Commander</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#10141d;color:#e8edf5}
+body{margin:0}header{padding:20px 26px;background:#171e2b;border-bottom:1px solid #2b3547}
+h1{font-size:20px;margin:0}main{max-width:1100px;margin:24px auto;padding:0 18px}
+.panel{background:#171e2b;border:1px solid #2b3547;border-radius:12px;padding:18px;margin-bottom:16px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+input,textarea,select{background:#0d121a;color:#e8edf5;border:1px solid #354157;border-radius:7px;padding:10px;min-width:180px}
+textarea{width:100%;min-height:160px;box-sizing:border-box;font-family:ui-monospace,monospace}
+button{background:#5b83e8;color:white;border:0;border-radius:7px;padding:10px 14px;cursor:pointer}
+button.secondary{background:#354157}.muted{color:#9eabc0}.device{padding:12px;border:1px solid #354157;border-radius:8px;margin-top:8px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1017;padding:12px;border-radius:8px;max-height:360px;overflow:auto}
+#workspace{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:14px}
+@media(max-width:700px){#workspace{grid-template-columns:1fr}}
+a{color:#9db8ff}
+</style>
+</head>
+<body>
+<header><h1>Remote Desktop Commander</h1><div class="muted">Remote Hub · Device Agent · MCP (SL1680 Ready)</div></header>
+<main>
+<section class="panel">
+<h3>Hub authentication</h3>
+<div class="row"><input id="token" type="password" placeholder="Hub bearer token" style="flex:1"><button onclick="saveToken()">Connect</button><button class="secondary" onclick="logout()">Disconnect</button></div>
+<p class="muted">Token is kept in session storage for this browser tab only.</p>
+</section>
+<section class="panel">
+<div class="row"><h3 style="margin:0">Connected devices</h3><button class="secondary" onclick="loadDevices()">Refresh</button></div>
+<div id="devices" class="muted">Connect to load devices.</div>
+</section>
+<section class="panel">
+<h3>Board diagnostics (Read-only)</h3>
+<div class="row">
+  <select id="diagdevice"></select>
+  <button onclick="loadMetrics()">Metrics</button>
+  <button class="secondary" onclick="loadServices()">Services</button>
+  <input id="logunit" placeholder="Unit (optional, e.g. rdc-agent)">
+  <button class="secondary" onclick="loadLogs('journal')">Journal logs</button>
+  <button class="secondary" onclick="loadLogs('dmesg')">dmesg</button>
+</div>
+<pre id="diagout">Select a device and click Metrics, Services, or Logs.</pre>
+</section>
+<section class="panel">
+<h3>Workspace explorer</h3>
+<div class="row"><select id="device"></select><input id="path" value="." placeholder="Workspace path"><button onclick="listDir()">List</button><button class="secondary" onclick="goUp()">Up</button></div>
+<div id="workspace" style="margin-top:14px">
+<div><b>Files</b><div id="files" class="muted">Choose a device and list a directory.</div></div>
+<div><b>Text editor</b><input id="filepath" placeholder="relative/file.txt" style="width:100%;box-sizing:border-box;margin:8px 0"><textarea id="content" placeholder="Read a file or enter new content..."></textarea><div class="row"><button onclick="readFile()">Read</button><button onclick="writeFile()">Save file</button></div></div>
+</div>
+</section>
+<section class="panel">
+<h3>Terminal</h3>
+<div class="row"><select id="termdevice"></select><input id="cwd" value="." placeholder="Working directory"><input id="command" style="flex:1" placeholder="Command (agent shell must be enabled)"><button onclick="runCommand()">Run</button></div>
+<pre id="output">Terminal output appears here.</pre>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function auth(){return {'Authorization':'Bearer '+(sessionStorage.getItem('hubtoken')||''),'Content-Type':'application/json'}}
+function saveToken(){sessionStorage.setItem('hubtoken',$('token').value);loadDevices()}
+function logout(){sessionStorage.removeItem('hubtoken');$('devices').textContent='Disconnected.'}
+async function api(url,opts={}){let r=await fetch(url,{...opts,headers:{...auth(),...(opts.headers||{})}});let d=await r.json();if(!r.ok)throw Error(d.detail||d.error||r.statusText);return d}
+function selected(){return $('device').value}
+async function loadDevices(){try{let ds=await api('/api/devices');$('devices').innerHTML='';for(let id of ['device','termdevice','diagdevice'])$(id).innerHTML='';for(let d of ds){let o=document.createElement('option');o.value=d.device_id;o.textContent=d.name+' ('+d.device_id+')';$('device').append(o);$('termdevice').append(o.cloneNode(true));$('diagdevice').append(o.cloneNode(true));let div=document.createElement('div');div.className='device';div.textContent=(d.online?'🟢 Online':'⚪ Offline')+' · '+d.name+' · '+d.platform;$('devices').append(div)}if(!ds.length)$('devices').textContent='No agents connected yet.'}catch(e){$('devices').textContent=e.message}}
+async function command(device_id,operation,args){return api('/api/command',{method:'POST',body:JSON.stringify({device_id,operation,args})})}
+async function loadMetrics(){try{let r=await command($('diagdevice').value,'board_metrics',{});$('diagout').textContent=JSON.stringify(r.result,null,2)}catch(e){$('diagout').textContent=e.message}}
+async function loadServices(){try{let r=await command($('diagdevice').value,'board_services',{state:'all'});$('diagout').textContent=JSON.stringify(r.result,null,2)}catch(e){$('diagout').textContent=e.message}}
+async function loadLogs(source){try{let r=await command($('diagdevice').value,'board_logs',{source,unit:$('logunit').value,lines:80});$('diagout').textContent=r.result.logs||r.result.stderr||'(empty)'}catch(e){$('diagout').textContent=e.message}}
+function goUp(){let p=$('path').value.replace(/\/+$/,'');if(!p||p==='.')return;let parts=p.split('/');parts.pop();$('path').value=parts.length?parts.join('/'):'.';listDir()}
+async function listDir(){try{let r=await command(selected(),'list_directory',{path:$('path').value});$('files').innerHTML='';for(let f of r.result){let b=document.createElement('button');b.className='secondary';b.style.display='block';b.style.margin='5px 0';b.textContent=(f.type==='directory'?'📁 ':'📄 ')+f.name;b.onclick=()=>{if(f.type==='directory'){$('path').value=f.path;listDir()}else{$('filepath').value=f.path;readFile()}};$('files').append(b)}}catch(e){$('files').textContent=e.message}}
+async function readFile(){try{let r=await command(selected(),'read_file',{path:$('filepath').value,max_bytes:50000});$('content').value=r.result}catch(e){alert(e.message)}}
+async function writeFile(){try{let r=await command(selected(),'write_file',{path:$('filepath').value,content:$('content').value});alert(r.result);listDir()}catch(e){alert(e.message)}}
+async function runCommand(){try{let r=await command($('termdevice').value,'run_command',{command:$('command').value,cwd:$('cwd').value,timeout_seconds:30});$('output').textContent=JSON.stringify(r.result,null,2)}catch(e){$('output').textContent=e.message}}
+$('token').value=sessionStorage.getItem('hubtoken')||'';
+if($('token').value)loadDevices();
+</script>
+</body></html>

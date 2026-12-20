@@ -1,0 +1,21 @@
+[Unit]
+Description=Remote Desktop Commander Agent (SL1680 Target)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace with a non-root user on your SL1680 image if available (e.g. astra / synaptics).
+# Add the user to systemd-journal group if you want journalctl access without root:
+#   sudo usermod -aG systemd-journal <user>
+User=astra
+Group=astra
+WorkingDirectory=/opt/remote-desktop-commander
+EnvironmentFile=/etc/remote-desktop-commander/agent.env
+ExecStart=/opt/remote-desktop-commander/.venv/bin/python /opt/remote-desktop-commander/agent.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
