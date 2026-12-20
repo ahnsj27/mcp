@@ -45,9 +45,21 @@ fi
 RUN_GROUP="$(id -gn "$RUN_USER")"
 RUN_HOME="$(eval echo "~$RUN_USER")"
 
-echo "==> [1/6] Installing system prerequisites (python3, venv, pip, git, curl)..."
-$SUDO apt-get update -qq
-$SUDO apt-get install -y -qq python3 python3-venv python3-pip git curl >/dev/null
+echo "==> [1/6] Checking system prerequisites (python3, venv, git, curl)..."
+MISSING_PKGS=()
+command -v python3 >/dev/null 2>&1 || MISSING_PKGS+=(python3)
+command -v git >/dev/null 2>&1 || MISSING_PKGS+=(git)
+command -v curl >/dev/null 2>&1 || MISSING_PKGS+=(curl)
+if ! python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
+  MISSING_PKGS+=(python3-venv)
+fi
+if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
+  echo "    Installing missing packages: ${MISSING_PKGS[*]}"
+  $SUDO apt-get update -qq
+  $SUDO apt-get install -y -qq "${MISSING_PKGS[@]}" >/dev/null
+else
+  echo "    All prerequisites already installed; skipping apt-get."
+fi
 
 echo "==> [2/6] Staging ${SERVER_NAME} Hub in ${INSTALL_DIR}..."
 $SUDO mkdir -p "$INSTALL_DIR" "$ENV_DIR"
