@@ -16,6 +16,7 @@ from mcp.server.fastmcp import FastMCP
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
+HUB_NAME = os.environ.get("HUB_NAME", "LAN Desktop Commander")
 HUB_TOKEN = os.environ.get("HUB_TOKEN", "")
 AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "")
 HOST = os.environ.get("HUB_HOST", "127.0.0.1")
@@ -27,7 +28,7 @@ if len(HUB_TOKEN) < 24 or len(AGENT_TOKEN) < 24:
         "Set HUB_TOKEN and AGENT_TOKEN to separate secrets of at least 24 characters."
     )
 
-mcp = FastMCP("LAN Desktop Commander", streamable_http_path="/")
+mcp = FastMCP(HUB_NAME, streamable_http_path="/")
 mcp_http_app = mcp.streamable_http_app()
 
 devices: dict[str, dict[str, Any]] = {}
@@ -41,7 +42,7 @@ async def lifespan(_: FastAPI):
         yield
 
 
-app = FastAPI(title="LAN Desktop Commander Hub", lifespan=lifespan)
+app = FastAPI(title=f"{HUB_NAME} Hub", lifespan=lifespan)
 
 
 def valid_token(value: str | None, expected: str) -> bool:

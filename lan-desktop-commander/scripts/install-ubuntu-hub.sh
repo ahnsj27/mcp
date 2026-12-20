@@ -5,24 +5,29 @@ set -euo pipefail
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ahnsj27/mcp/main/lan-desktop-commander/scripts/install-ubuntu-hub.sh | bash
 #   or:
-#   bash install-ubuntu-hub.sh [--port 8765] [--install-dir /opt/lan-desktop-commander] [--no-claude]
+#   bash install-ubuntu-hub.sh [--server-name "Lab Ubuntu Hub"] [--mcp-key lab-ubuntu-hub] [--port 8765]
 
 REPO_URL="${REPO_URL:-https://github.com/ahnsj27/mcp.git}"
 INSTALL_DIR="/opt/lan-desktop-commander"
 ENV_DIR="/etc/lan-desktop-commander"
 SERVICE_NAME="lan-desktop-commander-hub"
+SERVER_NAME="LAN Desktop Commander"
+MCP_KEY="lan-desktop-commander"
 HUB_PORT="8765"
 CONFIGURE_CLAUDE="auto"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --server-name) SERVER_NAME="$2"; shift 2 ;;
+    --mcp-key) MCP_KEY="$2"; shift 2 ;;
+    --service-name) SERVICE_NAME="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
     --port) HUB_PORT="$2"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
     --no-claude) CONFIGURE_CLAUDE="no"; shift ;;
     --configure-claude) CONFIGURE_CLAUDE="yes"; shift ;;
     -h|--help)
-      echo "Usage: $0 [--install-dir DIR] [--port PORT] [--repo URL] [--configure-claude|--no-claude]"
+      echo "Usage: $0 [--server-name NAME] [--mcp-key KEY] [--service-name NAME] [--install-dir DIR] [--port PORT] [--repo URL] [--configure-claude|--no-claude]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -44,7 +49,7 @@ echo "==> [1/6] Installing system prerequisites (python3, venv, pip, git, curl).
 $SUDO apt-get update -qq
 $SUDO apt-get install -y -qq python3 python3-venv python3-pip git curl >/dev/null
 
-echo "==> [2/6] Staging LAN Desktop Commander Hub in ${INSTALL_DIR}..."
+echo "==> [2/6] Staging ${SERVER_NAME} Hub in ${INSTALL_DIR}..."
 $SUDO mkdir -p "$INSTALL_DIR" "$ENV_DIR"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -80,13 +85,17 @@ else
 fi
 
 ENV_FILE="${ENV_DIR}/hub.env"
-echo "==> [4/6] Configuring secrets in ${ENV_FILE}..."
+echo "==> [4/6] Configuring secrets and HUB_NAME in ${ENV_FILE}..."
 if $SUDO test -f "$ENV_FILE"; then
   echo "    Existing ${ENV_FILE} found; preserving current tokens."
+  if ! $SUDO grep -q '^HUB_NAME=' "$ENV_FILE"; then
+    echo "HUB_NAME=${SERVER_NAME}" | $SUDO tee -a "$ENV_FILE" >/dev/null
+  fi
 else
   HUB_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
   AGENT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
   $SUDO tee "$ENV_FILE" >/dev/null << EOF
+HUB_NAME=${SERVER_NAME}
 HUB_TOKEN=${HUB_TOKEN}
 AGENT_TOKEN=${AGENT_TOKEN}
 HUB_HOST=0.0.0.0
@@ -97,6 +106,7 @@ EOF
   echo "    Generated new HUB_TOKEN and AGENT_TOKEN."
 fi
 
+HUB_NAME="$($SUDO grep '^HUB_NAME=' "$ENV_FILE" | cut -d= -f2- || echo "$SERVER_NAME")"
 HUB_TOKEN="$($SUDO grep '^HUB_TOKEN=' "$ENV_FILE" | cut -d= -f2-)"
 AGENT_TOKEN="$($SUDO grep '^AGENT_TOKEN=' "$ENV_FILE" | cut -d= -f2-)"
 HUB_PORT="$($SUDO grep '^HUB_PORT=' "$ENV_FILE" | cut -d= -f2- || echo "$HUB_PORT")"
@@ -104,7 +114,7 @@ HUB_PORT="$($SUDO grep '^HUB_PORT=' "$ENV_FILE" | cut -d= -f2- || echo "$HUB_POR
 echo "==> [5/6] Registering and starting systemd service (${SERVICE_NAME}.service)..."
 $SUDO tee "/etc/systemd/system/${SERVICE_NAME}.service" >/dev/null << EOF
 [Unit]
-Description=LAN Desktop Commander Hub (MCP + WebSocket)
+Description=${HUB_NAME} Hub (MCP + WebSocket)
 After=network-online.target
 Wants=network-online.target
 
@@ -140,7 +150,7 @@ for _ in $(seq 1 15); do
       -H "Content-Type: application/json" \
       -H "Accept: application/json, text/event-stream" \
       -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"installer-check","version":"1.0"}}}' \
-      | grep -q '"LAN Desktop Commander"'; then
+      | grep -q '"serverInfo"'; then
     MCP_OK=1
     break
   fi
@@ -148,7 +158,7 @@ for _ in $(seq 1 15); do
 done
 
 if [[ $MCP_OK -eq 1 ]]; then
-  echo "    OK: http://127.0.0.1:${HUB_PORT}/mcp/ initialized cleanly!"
+  echo "    OK: http://127.0.0.1:${HUB_PORT}/mcp/ (${HUB_NAME}) initialized cleanly!"
 else
   echo "    WARNING: /mcp/ check did not succeed yet. Inspect logs with:"
   echo "      sudo journalctl -u ${SERVICE_NAME}.service -n 30 --no-pager"
@@ -165,7 +175,7 @@ from pathlib import Path
 p = Path("${CLAUDE_CFG}")
 p.parent.mkdir(parents=True, exist_ok=True)
 data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-data.setdefault("mcpServers", {})["lan-desktop-commander"] = {
+data.setdefault("mcpServers", {})["${MCP_KEY}"] = {
     "command": "${NPX_PATH}",
     "args": [
         "-y", "mcp-remote",
@@ -177,7 +187,7 @@ data.setdefault("mcpServers", {})["lan-desktop-commander"] = {
 p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 EOF
     $SUDO chown "${RUN_USER}:${RUN_GROUP}" "$CLAUDE_CFG"
-    echo "    Added 'lan-desktop-commander' to Claude Desktop. Restart Claude Desktop to apply."
+    echo "    Added '${MCP_KEY}' to Claude Desktop. Restart Claude Desktop to apply."
   else
     echo "    Note: npx not found; install Node.js (sudo apt install -y nodejs npm) to connect Claude Desktop."
   fi
@@ -187,8 +197,9 @@ LAN_IP="$(hostname -I | awk '{print $1}')"
 cat << EOF
 
 ============================================================
-LAN Desktop Commander Hub installed!
+${HUB_NAME} Hub installed!
 ============================================================
+Server    : ${HUB_NAME} (MCP key: ${MCP_KEY})
 Dashboard : http://${LAN_IP}:${HUB_PORT}/
 MCP URL   : http://127.0.0.1:${HUB_PORT}/mcp/
 Env file  : ${ENV_FILE}
