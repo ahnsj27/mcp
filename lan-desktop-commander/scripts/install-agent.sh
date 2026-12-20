@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# LAN Desktop Commander — Lightweight Linux/SL1680 Agent Installer
+# LAN Desktop Commander — Lightweight Linux/SL1680/RK3566 Agent Installer
+# Works even on minimal/BSP images without python3-venv or pip!
 # Usage:
 #   bash install-agent.sh --hub-url ws://<HUB_IP>:8765/agent --token <AGENT_TOKEN> [--device-id sl1680-target] [--device-name "Synaptics SL1680"]
 
@@ -65,12 +66,70 @@ fi
 
 $SUDO chown -R "${RUN_USER}:${RUN_GROUP}" "$INSTALL_DIR"
 
-echo "==> [2/4] Installing websockets in virtual environment..."
-if [[ $EUID -eq 0 && "$RUN_USER" != "root" ]]; then
-  su - "$RUN_USER" -c "python3 -m venv '${INSTALL_DIR}/.venv' && '${INSTALL_DIR}/.venv/bin/pip' install -r '${INSTALL_DIR}/requirements-agent.txt' -q"
+echo "==> [2/4] Installing websockets (venv -> pip --target -> pure-Python wheel fallback)..."
+PYTHON_EXEC=""
+EXTRA_ENV_LINE=""
+
+if python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
+  echo "    Using python3 -m venv..."
+  $SUDO rm -rf "${INSTALL_DIR}/.venv"
+  if [[ $EUID -eq 0 && "$RUN_USER" != "root" ]]; then
+    su - "$RUN_USER" -c "python3 -m venv '${INSTALL_DIR}/.venv' && '${INSTALL_DIR}/.venv/bin/pip' install -r '${INSTALL_DIR}/requirements-agent.txt' -q"
+  else
+    python3 -m venv "${INSTALL_DIR}/.venv"
+    "${INSTALL_DIR}/.venv/bin/pip" install -r "${INSTALL_DIR}/requirements-agent.txt" -q
+  fi
+  PYTHON_EXEC="${INSTALL_DIR}/.venv/bin/python"
 else
-  python3 -m venv "${INSTALL_DIR}/.venv"
-  "${INSTALL_DIR}/.venv/bin/pip" install -r "${INSTALL_DIR}/requirements-agent.txt" -q
+  echo "    python3-venv/ensurepip not available; installing into ${INSTALL_DIR}/deps..."
+  $SUDO rm -rf "${INSTALL_DIR}/.venv" "${INSTALL_DIR}/deps"
+  $SUDO mkdir -p "${INSTALL_DIR}/deps"
+  $SUDO chown -R "${RUN_USER}:${RUN_GROUP}" "${INSTALL_DIR}/deps"
+  PYTHON_EXEC="$(command -v python3)"
+  EXTRA_ENV_LINE="Environment=PYTHONPATH=${INSTALL_DIR}/deps"
+
+  if python3 -m pip --version >/dev/null 2>&1; then
+    python3 -m pip install --target "${INSTALL_DIR}/deps" -r "${INSTALL_DIR}/requirements-agent.txt" -q
+  else
+    echo "    pip not found; downloading pure-Python websockets wheel directly via stdlib..."
+    python3 - "${INSTALL_DIR}/deps" << 'PYEOF'
+import io, json, sys, urllib.request, zipfile
+from pathlib import Path
+
+dest = Path(sys.argv[1])
+with urllib.request.urlopen("https://pypi.org/pypi/websockets/json", timeout=20) as resp:
+    meta = json.loads(resp.read().decode("utf-8"))
+
+wheel_url = None
+for version in sorted(meta["releases"].keys(), key=lambda v: [int(x) if x.isdigit() else 0 for x in v.split(".")], reverse=True):
+    major = int(version.split(".")[0]) if version.split(".")[0].isdigit() else 0
+    if not (14 <= major < 17):
+        continue
+    for f in meta["releases"][version]:
+        if f.get("packagetype") == "bdist_wheel" and f["filename"].endswith("py3-none-any.whl"):
+            wheel_url = f["url"]
+            print(f"    Selected {f['filename']}")
+            break
+    if wheel_url:
+        break
+
+if not wheel_url:
+    raise RuntimeError("Could not find a pure-Python websockets wheel (14<=v<17) on PyPI")
+
+with urllib.request.urlopen(wheel_url, timeout=30) as resp:
+    whl_bytes = resp.read()
+
+with zipfile.ZipFile(io.BytesIO(whl_bytes)) as zf:
+    zf.extractall(dest)
+PYEOF
+  fi
+fi
+
+# Verify websockets import before registering service
+if [[ -n "$EXTRA_ENV_LINE" ]]; then
+  PYTHONPATH="${INSTALL_DIR}/deps" "$PYTHON_EXEC" -c "import websockets; print('    websockets OK:', websockets.__version__)"
+else
+  "$PYTHON_EXEC" -c "import websockets; print('    websockets OK:', websockets.__version__)"
 fi
 
 echo "==> [3/4] Writing ${ENV_DIR}/agent.env..."
@@ -104,7 +163,8 @@ User=${RUN_USER}
 Group=${RUN_GROUP}
 WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${ENV_DIR}/agent.env
-ExecStart=${INSTALL_DIR}/.venv/bin/python ${INSTALL_DIR}/agent.py
+${EXTRA_ENV_LINE}
+ExecStart=${PYTHON_EXEC} ${INSTALL_DIR}/agent.py
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
